@@ -37,7 +37,6 @@ async function handleLogin() {
 
     let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
 
-    // إذا كان حساب الرئيس غير منشأ بعد في Authentication يقوم بإنشائه تلقائياً
     if (error && email.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
         const signUpRes = await supabaseClient.auth.signUp({ email, password });
         if (!signUpRes.error && signUpRes.data?.user) {
@@ -72,7 +71,6 @@ async function initializeSession(user) {
         .eq('id', user.id)
         .single();
 
-    // تسجيل الرئيس تلقائياً في جدول الأعضاء عند أول دخول
     if (!profile && user.email?.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
         const adminRecord = {
             id: user.id,
