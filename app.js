@@ -350,14 +350,45 @@ async function pullCloudData() {
 }
 
 // ==========================================
-// 7. لوحة تحكم رئيس النادي (إدارة صلاحيات الأعضاء الـ 11)
+// 7. لوحة تحكم رئيس النادي (إضافة وإدارة صلاحيات الأعضاء الـ 11)
 // ==========================================
 async function loadBoardMembersForAdmin() {
     const { data: members } = await supabaseClient.from('board_members').select('*').order('created_at');
     const container = document.getElementById('members-list');
-    if (!members) return;
+    if (!container) return;
 
-    container.innerHTML = members.map(m => `
+    const addMemberFormHTML = `
+        <div class="bg-teal-50 p-4 rounded-xl border border-teal-200 mb-4 space-y-2.5">
+            <h4 class="font-bold text-sm text-teal-900 flex items-center gap-1.5">
+                <i class="fa-solid fa-user-plus"></i> إضافة عضو مجلس إدارة / إداري جديد
+            </h4>
+            <div class="grid grid-cols-1 gap-2 text-xs">
+                <input type="text" id="new-member-name" placeholder="الاسم الكامل للإداري" class="w-full p-2.5 rounded-lg border bg-white">
+                <input type="text" id="new-member-role" placeholder="الصفة الإدارية (مثلاً: الأمين العام / المسؤول المالي)" class="w-full p-2.5 rounded-lg border bg-white">
+                <input type="email" id="new-member-email" placeholder="البريد الإلكتروني للدخول" class="w-full p-2.5 rounded-lg border bg-white" dir="ltr">
+                <input type="password" id="new-member-password" placeholder="كلمة المرور (6 أحرف أو أرقام على الأقل)" class="w-full p-2.5 rounded-lg border bg-white" dir="ltr">
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1 text-xs text-gray-700">
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" id="perm-new-add-archive" checked> إضافة للأرشيف
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" id="perm-new-finance"> الإدارة المالية
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" id="perm-new-events"> إدارة الفعاليات
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" id="perm-new-del-archive"> حذف مراسلات
+                </label>
+            </div>
+            <button type="button" id="btn-create-member" onclick="addNewBoardMember()" class="w-full bg-teal-700 hover:bg-teal-800 text-white font-bold py-2.5 rounded-lg text-xs transition">
+                إنشاء حساب الإداري وحفظ الصلاحيات
+            </button>
+        </div>
+    `;
+
+    const membersHTML = (members || []).map(m => `
         <div class="bg-white p-3.5 rounded-xl shadow-sm border space-y-2">
             <div class="flex justify-between items-center">
                 <div>
@@ -387,6 +418,68 @@ async function loadBoardMembersForAdmin() {
             </div>` : ''}
         </div>
     `).join('');
+
+    container.innerHTML = addMemberFormHTML + membersHTML;
+}
+
+async function addNewBoardMember() {
+    const fullName = document.getElementById('new-member-name').value.trim();
+    const roleTitle = document.getElementById('new-member-role').value.trim();
+    const email = document.getElementById('new-member-email').value.trim();
+    const password = document.getElementById('new-member-password').value;
+    const btn = document.getElementById('btn-create-member');
+
+    if (!fullName || !roleTitle || !email || password.length < 6) {
+        return alert('يرجى إدخال الاسم، الصفة الإدارية، البريد الإلكتروني، وكلمة مرور لا تقل عن 6 أحرف.');
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'جاري إنشاء الحساب...';
+
+    try {
+        const tempClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+            auth: { persistSession: false, autoRefreshToken: false }
+        });
+
+        const { data: signUpData, error: signUpError } = await tempClient.auth.signUp({
+            email,
+            password
+        });
+
+        if (signUpError || !signUpData?.user) {
+            throw new Error(signUpError?.message || 'تعذر إنشاء حساب المصادقة');
+        }
+
+        const newMemberRecord = {
+            id: signUpData.user.id,
+            full_name: fullName,
+            role_title: roleTitle,
+            is_admin: false,
+            permissions: {
+                can_view_archive: true,
+                can_add_archive: document.getElementById('perm-new-add-archive').checked,
+                can_delete_archive: document.getElementById('perm-new-del-archive').checked,
+                can_manage_finance: document.getElementById('perm-new-finance').checked,
+                can_manage_events: document.getElementById('perm-new-events').checked
+            }
+        };
+
+        const { error: dbError } = await supabaseClient
+            .from('board_members')
+            .insert([newMemberRecord]);
+
+        if (dbError) {
+            throw new Error('تم إنشاء الحساب ولكن تعذر حفظ بيانات العضو في الجدول: ' + dbError.message);
+        }
+
+        alert(`تمت إضافة (${fullName}) بنجاح! يمكنه الآن تسجيل الدخول ببريده الإلكتروني وكلمة المرور.`);
+        await loadBoardMembersForAdmin();
+    } catch (err) {
+        alert('خطأ: ' + err.message);
+    } finally {
+        btn.disabled = false;
+        btn.textContent = 'إنشاء حساب الإداري وحفظ الصلاحيات';
+    }
 }
 
 async function updateMemberPerm(memberId, permKey, value) {
