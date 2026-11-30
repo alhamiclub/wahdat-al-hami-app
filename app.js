@@ -171,12 +171,19 @@ function processScannedImage(event) {
     reader.readAsDataURL(file);
 }
 
+function sanitizeStorageFileName(rawName) {
+    const clean = (rawName || 'document.bin')
+        .replace(/[^\w.\-]/g, '_')
+        .replace(/_+/g, '_');
+    return `${Date.now()}_${clean}`;
+}
+
 function processElectronicFile(event) {
     const file = event.target.files[0];
     if (!file) return;
     selectedSourceType = 'إلكتروني';
     selectedFileBlob = file;
-    selectedFileName = `${Date.now()}_${file.name}`;
+    selectedFileName = sanitizeStorageFileName(file.name);
     document.getElementById('scan-preview-container').classList.add('hidden');
     document.getElementById('file-name-display').textContent = `الملف المرفق: ${file.name}`;
 }
@@ -269,23 +276,38 @@ async function syncNow() {
         try {
             let fileUrl = null;
             if (item.file_blob) {
+                const safeName = sanitizeStorageFileName(item.file_name);
                 const { error: uploadErr } = await supabaseClient.storage
                     .from('club-documents')
-                    .upload(`docs/${item.file_name}`, item.file_blob);
+                    .upload(`docs/${safeName}`, item.file_blob, { upsert: true });
 
                 if (!uploadErr) {
                     const { data: urlData } = supabaseClient.storage
                         .from('club-documents')
-                        .getPublicUrl(`docs/${item.file_name}`);
-                    fileUrl = urlData.publicUrl;
+                        .getPublicUrl(`docs/${safeName}`);
+                    fileUrl = urlData?.publicUrl || null;
+                } else {
+                    console.warn('خطأ رفع الملف:', uploadErr.message);
                 }
             }
 
             const cleanPayload = { ...item.payload, sync_status: 'synced' };
             if (fileUrl) cleanPayload.file_url = fileUrl;
 
-            const { error } = await supabaseClient.from(item.table_name).insert([cleanPayload]);
+            const { data: insertedRows, error } = await supabaseClient
+                .from(item.table_name)
+                .insert([cleanPayload])
+                .select();
+
             if (!error) {
+                if (item.table_name === 'archives' && item.local_id) {
+                    await localDB.archives.update(item.local_id, {
+                        sync_status: 'synced',
+                        file_url: fileUrl || item.payload.file_url || null,
+                        local_preview: null,
+                        id: insertedRows?.[0]?.id || undefined
+                    });
+                }
                 await localDB.sync_queue.delete(item.queue_id);
             }
         } catch (err) {
@@ -297,6 +319,28 @@ async function syncNow() {
     document.getElementById('sync-text').textContent = 'متصل ومحدّث';
     updatePendingBadge();
     refreshAllViews();
+}
+
+async function openArchiveDocument(localId) {
+    const item = await localDB.archives.get(localId);
+    if (!item) return;
+
+    if (item.file_url && item.file_url.startsWith('http')) {
+        window.open(item.file_url, '_blank', 'noopener,noreferrer');
+        return;
+    }
+
+    if (item.local_preview && item.local_preview.startsWith('blob:')) {
+        try {
+            const res = await fetch(item.local_preview);
+            if (res.ok) {
+                window.open(item.local_preview, '_blank', 'noopener,noreferrer');
+                return;
+            }
+        } catch (_) {}
+    }
+
+    alert('الملف ما زال بانتظار المزامنة السحابية أو تم إغلاق الجلسة المحلية. تأكد من الاتصال بالإنترنت واضغط على زر المزامنة في الأعلى، أو أعد إرفاق الوثيقة.');
 }
 
 async function pullCloudData() {
@@ -484,9 +528,9 @@ async function renderArchives(preloadedList = null) {
             <h4 class="font-bold text-sm mt-1.5">${a.title}</h4>
             <p class="text-xs text-gray-500 mt-0.5">الجهة: ${a.sender_or_recipient || '-'} • ${a.document_date || ''}</p>
             ${(a.file_url || a.local_preview) ? `
-                <a href="${a.file_url || a.local_preview}" target="_blank" class="inline-block mt-2 text-xs text-teal-700 font-bold underline">
+                <button type="button" onclick="openArchiveDocument(${a.local_id})" class="inline-block mt-2 text-xs text-teal-700 font-bold underline">
                     <i class="fa-solid fa-paperclip"></i> عرض الوثيقة (${a.source_type || 'مرفق'})
-                </a>` : ''}
+                </button>` : ''}
         </div>
     `).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد مراسلات مطابقة</p>';
 }
