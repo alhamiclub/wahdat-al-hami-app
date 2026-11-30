@@ -1,0 +1,570 @@
+// ==========================================
+// 1. إعدادات الاتصال بـ Supabase (مربوطة بمشروعك)
+// ==========================================
+const SUPABASE_URL = 'https://leywjxyfcjanjtihljyz.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_dZpmwGsq0SBZ71aGiPYKuQ_iYY42WKH';
+const PRESIDENT_EMAIL = 'elementsampang22@gmail.com';
+const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// ==========================================
+// 2. قاعدة البيانات المحلية في الهاتف (Dexie / IndexedDB)
+// ==========================================
+const localDB = new Dexie('WahdatAlHamiDB');
+localDB.version(1).stores({
+    archives: '++local_id, id, ref_number, title, archive_type, sync_status',
+    finances: '++local_id, id, transaction_type, sync_status',
+    events: '++local_id, id, title, sync_status',
+    sync_queue: '++queue_id, table_name, action, payload, file_blob, file_name'
+});
+
+let currentUser = null;
+let currentMemberProfile = null;
+let selectedFileBlob = null;
+let selectedFileName = '';
+let selectedSourceType = 'إلكتروني';
+
+// ==========================================
+// 3. إدارة الدخول والصلاحيات (11 عضواً)
+// ==========================================
+async function handleLogin() {
+    const email = document.getElementById('login-email').value.trim();
+    const password = document.getElementById('login-password').value;
+    const errorEl = document.getElementById('login-error');
+    const btn = document.getElementById('login-submit-btn');
+
+    btn.textContent = 'جاري التحقق...';
+    errorEl.classList.add('hidden');
+
+    let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+
+    // إذا كان حساب الرئيس غير منشأ بعد في Authentication يقوم بإنشائه تلقائياً
+    if (error && email.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
+        const signUpRes = await supabaseClient.auth.signUp({ email, password });
+        if (!signUpRes.error && signUpRes.data?.user) {
+            data = signUpRes.data;
+            error = null;
+        }
+    }
+
+    btn.textContent = 'دخول إلى النظام';
+
+    if (error || !data?.user) {
+        errorEl.textContent = error?.message || 'تعذر تسجيل الدخول، تأكد من الاتصال بالإنترنت وصحة البيانات';
+        errorEl.classList.remove('hidden');
+        return;
+    }
+    await initializeSession(data.user);
+}
+
+async function handleLogout() {
+    await supabaseClient.auth.signOut();
+    localStorage.removeItem('member_profile');
+    location.reload();
+}
+
+async function initializeSession(user) {
+    currentUser = user;
+    document.getElementById('login-screen').classList.add('hidden');
+
+    let { data: profile } = await supabaseClient
+        .from('board_members')
+        .select('*')
+        .eq('id', user.id)
+        .single();
+
+    // تسجيل الرئيس تلقائياً في جدول الأعضاء عند أول دخول
+    if (!profile && user.email?.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
+        const adminRecord = {
+            id: user.id,
+            full_name: 'رئيس نادي وحدة الحامي الرياضي',
+            role_title: 'رئيس النادي',
+            is_admin: true,
+            permissions: {
+                can_view_archive: true,
+                can_add_archive: true,
+                can_delete_archive: true,
+                can_manage_finance: true,
+                can_manage_events: true
+            }
+        };
+        const { data: inserted } = await supabaseClient.from('board_members').upsert([adminRecord]).select().single();
+        profile = inserted || adminRecord;
+    }
+
+    if (profile) {
+        currentMemberProfile = profile;
+        localStorage.setItem('member_profile', JSON.stringify(profile));
+        applyPermissionsUI(profile);
+    } else {
+        const cached = localStorage.getItem('member_profile');
+        if (cached) {
+            currentMemberProfile = JSON.parse(cached);
+            applyPermissionsUI(currentMemberProfile);
+        }
+    }
+
+    await syncNow();
+    refreshAllViews();
+}
+
+function applyPermissionsUI(profile) {
+    document.getElementById('user-role-badge').textContent = `${profile.full_name} (${profile.role_title})`;
+    const perms = profile.permissions || {};
+
+    if (profile.is_admin) {
+        document.getElementById('nav-admin-btn').classList.remove('hidden');
+        loadBoardMembersForAdmin();
+    }
+
+    if (!profile.is_admin && !perms.can_add_archive) {
+        document.querySelectorAll('.perm-add-archive').forEach(el => el.classList.add('hidden'));
+    }
+    if (!profile.is_admin && !perms.can_manage_finance) {
+        document.querySelectorAll('.perm-finance').forEach(el => el.classList.add('hidden'));
+    }
+    if (!profile.is_admin && !perms.can_manage_events) {
+        document.querySelectorAll('.perm-events').forEach(el => el.classList.add('hidden'));
+    }
+}
+
+// ==========================================
+// 4. المسح الضوئي بالكاميرا ومعالجة الملفات
+// ==========================================
+function openScannerModal() {
+    document.getElementById('arc-date').valueAsDate = new Date();
+    selectedFileBlob = null;
+    selectedFileName = '';
+    document.getElementById('scan-preview-container').classList.add('hidden');
+    document.getElementById('file-name-display').textContent = '';
+    openModal('archive-modal');
+}
+
+function processScannedImage(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    selectedSourceType = 'ورقي ممسوح ضوئياً';
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const img = new Image();
+        img.onload = function() {
+            const canvas = document.createElement('canvas');
+            const maxWidth = 1200;
+            const scale = Math.min(1, maxWidth / img.width);
+            canvas.width = img.width * scale;
+            canvas.height = img.height * scale;
+
+            const ctx = canvas.getContext('2d');
+            ctx.filter = 'contrast(1.35) brightness(1.05)';
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+            canvas.toBlob((blob) => {
+                selectedFileBlob = blob;
+                selectedFileName = `scan_${Date.now()}.jpg`;
+                document.getElementById('scan-preview').src = URL.createObjectURL(blob);
+                document.getElementById('scan-preview-container').classList.remove('hidden');
+                document.getElementById('file-name-display').textContent = '';
+            }, 'image/jpeg', 0.8);
+        };
+        img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+}
+
+function processElectronicFile(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    selectedSourceType = 'إلكتروني';
+    selectedFileBlob = file;
+    selectedFileName = `${Date.now()}_${file.name}`;
+    document.getElementById('scan-preview-container').classList.add('hidden');
+    document.getElementById('file-name-display').textContent = `الملف المرفق: ${file.name}`;
+}
+
+// ==========================================
+// 5. الحفظ المحلي (Offline) وطابور المزامنة
+// ==========================================
+async function saveArchiveItem() {
+    const record = {
+        ref_number: document.getElementById('arc-ref').value || 'بدون رقم',
+        title: document.getElementById('arc-title').value,
+        archive_type: document.getElementById('arc-type').value,
+        source_type: selectedSourceType,
+        sender_or_recipient: document.getElementById('arc-entity').value,
+        document_date: document.getElementById('arc-date').value,
+        created_by: currentUser?.id,
+        sync_status: 'pending',
+        local_preview: selectedFileBlob ? URL.createObjectURL(selectedFileBlob) : null
+    };
+
+    if (!record.title) return alert('يرجى كتابة موضوع المراسلة');
+
+    const localId = await localDB.archives.add(record);
+    await localDB.sync_queue.add({
+        table_name: 'archives',
+        local_id: localId,
+        payload: { ...record, local_preview: undefined },
+        file_blob: selectedFileBlob,
+        file_name: selectedFileName
+    });
+
+    document.getElementById('arc-ref').value = '';
+    document.getElementById('arc-title').value = '';
+    document.getElementById('arc-entity').value = '';
+
+    closeModal('archive-modal');
+    refreshAllViews();
+    updatePendingBadge();
+    if (navigator.onLine) syncNow();
+}
+
+async function saveFinanceItem() {
+    const record = {
+        transaction_type: document.getElementById('fin-type').value,
+        amount: parseFloat(document.getElementById('fin-amount').value || 0),
+        person_or_entity: document.getElementById('fin-person').value,
+        description: document.getElementById('fin-desc').value,
+        transaction_date: new Date().toISOString().split('T')[0],
+        recorded_by: currentUser?.id,
+        sync_status: 'pending'
+    };
+    const localId = await localDB.finances.add(record);
+    await localDB.sync_queue.add({ table_name: 'finances', local_id: localId, payload: record });
+    closeModal('finance-modal');
+    refreshAllViews();
+    updatePendingBadge();
+    if (navigator.onLine) syncNow();
+}
+
+async function saveEventItem() {
+    const record = {
+        title: document.getElementById('evt-title').value,
+        event_type: document.getElementById('evt-type').value,
+        location: document.getElementById('evt-location').value,
+        event_date: document.getElementById('evt-date').value,
+        supervisor_id: currentUser?.id,
+        sync_status: 'pending'
+    };
+    const localId = await localDB.events.add(record);
+    await localDB.sync_queue.add({ table_name: 'club_events', local_id: localId, payload: record });
+    closeModal('event-modal');
+    refreshAllViews();
+    updatePendingBadge();
+    if (navigator.onLine) syncNow();
+}
+
+// ==========================================
+// 6. محرك المزامنة التلقائية
+// ==========================================
+async function syncNow() {
+    if (!navigator.onLine) {
+        updateConnectionUI(false);
+        return;
+    }
+    updateConnectionUI(true);
+    document.getElementById('sync-text').textContent = 'جاري المزامنة...';
+
+    const queue = await localDB.sync_queue.toArray();
+    for (const item of queue) {
+        try {
+            let fileUrl = null;
+            if (item.file_blob) {
+                const { error: uploadErr } = await supabaseClient.storage
+                    .from('club-documents')
+                    .upload(`docs/${item.file_name}`, item.file_blob);
+
+                if (!uploadErr) {
+                    const { data: urlData } = supabaseClient.storage
+                        .from('club-documents')
+                        .getPublicUrl(`docs/${item.file_name}`);
+                    fileUrl = urlData.publicUrl;
+                }
+            }
+
+            const cleanPayload = { ...item.payload, sync_status: 'synced' };
+            if (fileUrl) cleanPayload.file_url = fileUrl;
+
+            const { error } = await supabaseClient.from(item.table_name).insert([cleanPayload]);
+            if (!error) {
+                await localDB.sync_queue.delete(item.queue_id);
+            }
+        } catch (err) {
+            console.error('فشلت مزامنة عنصر:', err);
+        }
+    }
+
+    await pullCloudData();
+    document.getElementById('sync-text').textContent = 'متصل ومحدّث';
+    updatePendingBadge();
+    refreshAllViews();
+}
+
+async function pullCloudData() {
+    const { data: cloudArchives } = await supabaseClient.from('archives').select('*').order('created_at', { ascending: false });
+    if (cloudArchives) {
+        await localDB.archives.where('sync_status').equals('synced').delete();
+        await localDB.archives.bulkAdd(cloudArchives);
+    }
+}
+
+// ==========================================
+// 7. لوحة تحكم رئيس النادي (إدارة صلاحيات الأعضاء الـ 11)
+// ==========================================
+async function loadBoardMembersForAdmin() {
+    const { data: members } = await supabaseClient.from('board_members').select('*').order('created_at');
+    const container = document.getElementById('members-list');
+    if (!members) return;
+
+    container.innerHTML = members.map(m => `
+        <div class="bg-white p-3.5 rounded-xl shadow-sm border space-y-2">
+            <div class="flex justify-between items-center">
+                <div>
+                    <h4 class="font-bold text-sm">${m.full_name}</h4>
+                    <span class="text-xs text-teal-700 font-semibold">${m.role_title}</span>
+                </div>
+                ${m.is_admin ? '<span class="bg-amber-100 text-amber-800 text-[10px] px-2 py-0.5 rounded-full font-bold">رئيس النادي (Admin)</span>' : ''}
+            </div>
+            ${!m.is_admin ? `
+            <div class="grid grid-cols-2 gap-2 pt-2 border-t text-xs">
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" ${m.permissions?.can_add_archive ? 'checked' : ''} onchange="updateMemberPerm('${m.id}', 'can_add_archive', this.checked)">
+                    إضافة للأرشيف
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" ${m.permissions?.can_manage_finance ? 'checked' : ''} onchange="updateMemberPerm('${m.id}', 'can_manage_finance', this.checked)">
+                    الإدارة المالية
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" ${m.permissions?.can_manage_events ? 'checked' : ''} onchange="updateMemberPerm('${m.id}', 'can_manage_events', this.checked)">
+                    إدارة الفعاليات
+                </label>
+                <label class="flex items-center gap-1.5">
+                    <input type="checkbox" ${m.permissions?.can_delete_archive ? 'checked' : ''} onchange="updateMemberPerm('${m.id}', 'can_delete_archive', this.checked)">
+                    حذف مراسلات
+                </label>
+            </div>` : ''}
+        </div>
+    `).join('');
+}
+
+async function updateMemberPerm(memberId, permKey, value) {
+    const { data: member } = await supabaseClient.from('board_members').select('permissions').eq('id', memberId).single();
+    const updatedPerms = { ...(member.permissions || {}), [permKey]: value };
+    await supabaseClient.from('board_members').update({ permissions: updatedPerms }).eq('id', memberId);
+}
+
+// ==========================================
+// 8. توليد تقارير PDF الرسمية
+// ==========================================
+async function exportOfficialPDF(section) {
+    const printArea = document.getElementById('official-print-area');
+    const titleEl = document.getElementById('pdf-report-title');
+    const dateEl = document.getElementById('pdf-report-date');
+    const byEl = document.getElementById('pdf-generated-by');
+    const summaryEl = document.getElementById('pdf-summary-cards');
+    const headEl = document.getElementById('pdf-table-head');
+    const bodyEl = document.getElementById('pdf-table-body');
+
+    dateEl.textContent = `Date: ${new Date().toLocaleDateString('en-GB')}`;
+    byEl.textContent = `By: ${currentMemberProfile?.full_name || 'Board Member'}`;
+
+    if (section === 'archives') {
+        const rows = await localDB.archives.toArray();
+        titleEl.textContent = 'تقرير سجل المراسلات والأرشيف الإداري الرسمي';
+        const incomingCount = rows.filter(r => r.archive_type === 'وارد').length;
+        const outgoingCount = rows.filter(r => r.archive_type === 'صادر').length;
+
+        summaryEl.innerHTML = `
+            <div class="border p-2.5 rounded">إجمالي المراسلات: <b>${rows.length}</b></div>
+            <div class="border p-2.5 rounded">الوارد: <b>${incomingCount}</b></div>
+            <div class="border p-2.5 rounded">الصادر: <b>${outgoingCount}</b></div>
+        `;
+        headEl.innerHTML = `
+            <tr>
+                <th class="border p-2 text-right">الرقم الإشاري</th>
+                <th class="border p-2 text-right">النوع</th>
+                <th class="border p-2 text-right">الموضوع</th>
+                <th class="border p-2 text-right">الجهة</th>
+                <th class="border p-2 text-right">التاريخ</th>
+            </tr>
+        `;
+        bodyEl.innerHTML = rows.map(r => `
+            <tr>
+                <td class="border p-2">${r.ref_number || '-'}</td>
+                <td class="border p-2">${r.archive_type || '-'}</td>
+                <td class="border p-2">${r.title || '-'}</td>
+                <td class="border p-2">${r.sender_or_recipient || '-'}</td>
+                <td class="border p-2">${r.document_date || '-'}</td>
+            </tr>
+        `).join('') || '<tr><td colspan="5" class="border p-3 text-center">لا توجد بيانات</td></tr>';
+    }
+
+    if (section === 'finances') {
+        const rows = await localDB.finances.toArray();
+        titleEl.textContent = 'كشف الحساب المالي الرسمي (الاشتراكات، الرسوم، والمصروفات)';
+        let totalIncome = 0, totalExpense = 0;
+        rows.forEach(r => {
+            const amt = Number(r.amount) || 0;
+            if ((r.transaction_type || '').startsWith('إيراد')) totalIncome += amt;
+            else totalExpense += amt;
+        });
+
+        summaryEl.innerHTML = `
+            <div class="border p-2.5 rounded">إجمالي الإيرادات: <b class="text-green-700">${totalIncome.toLocaleString()}</b></div>
+            <div class="border p-2.5 rounded">إجمالي المصروفات: <b class="text-red-700">${totalExpense.toLocaleString()}</b></div>
+            <div class="border p-2.5 rounded">الرصيد المتبقي: <b>${(totalIncome - totalExpense).toLocaleString()}</b></div>
+        `;
+        headEl.innerHTML = `
+            <tr>
+                <th class="border p-2 text-right">التاريخ</th>
+                <th class="border p-2 text-right">نوع الحركة</th>
+                <th class="border p-2 text-right">العضو / الجهة</th>
+                <th class="border p-2 text-right">البيان</th>
+                <th class="border p-2 text-right">المبلغ</th>
+            </tr>
+        `;
+        bodyEl.innerHTML = rows.map(r => `
+            <tr>
+                <td class="border p-2">${r.transaction_date || '-'}</td>
+                <td class="border p-2">${r.transaction_type || '-'}</td>
+                <td class="border p-2">${r.person_or_entity || '-'}</td>
+                <td class="border p-2">${r.description || '-'}</td>
+                <td class="border p-2 font-bold">${Number(r.amount || 0).toLocaleString()}</td>
+            </tr>
+        `).join('') || '<tr><td colspan="5" class="border p-3 text-center">لا توجد قيود مالية</td></tr>';
+    }
+
+    printArea.classList.remove('hidden');
+    window.print();
+    printArea.classList.add('hidden');
+}
+
+// ==========================================
+// 9. تحديث الواجهات والتنقل
+// ==========================================
+async function refreshAllViews() {
+    const archives = await localDB.archives.toArray();
+    const finances = await localDB.finances.toArray();
+    const events = await localDB.events.toArray();
+
+    document.getElementById('stat-archives').textContent = archives.length;
+
+    let income = 0, expense = 0;
+    finances.forEach(f => {
+        const amt = Number(f.amount) || 0;
+        if ((f.transaction_type || '').startsWith('إيراد')) income += amt;
+        else expense += amt;
+    });
+    document.getElementById('stat-balance').textContent = (income - expense).toLocaleString();
+
+    renderArchives(archives);
+    renderFinances(finances);
+    renderEvents(events);
+}
+
+async function renderArchives(preloadedList = null) {
+    const archives = preloadedList || await localDB.archives.toArray();
+    const search = (document.getElementById('archive-search')?.value || '').toLowerCase();
+    const filter = document.getElementById('archive-filter')?.value || 'all';
+
+    const filtered = archives.filter(a => {
+        const matchSearch = (a.title || '').toLowerCase().includes(search) || (a.ref_number || '').toLowerCase().includes(search);
+        const matchFilter = filter === 'all' || a.archive_type === filter;
+        return matchSearch && matchFilter;
+    });
+
+    document.getElementById('archive-list').innerHTML = filtered.map(a => `
+        <div class="bg-white p-3.5 rounded-xl shadow-sm border-r-4 ${a.archive_type === 'وارد' ? 'border-blue-600' : 'border-teal-600'}">
+            <div class="flex justify-between items-start">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100">${a.archive_type} | ${a.ref_number}</span>
+                <span class="text-[10px] ${a.sync_status === 'synced' ? 'text-green-600' : 'text-amber-600 font-bold'}">
+                    ${a.sync_status === 'synced' ? '✓ متزامن' : '⏳ بانتظار الإنترنت'}
+                </span>
+            </div>
+            <h4 class="font-bold text-sm mt-1.5">${a.title}</h4>
+            <p class="text-xs text-gray-500 mt-0.5">الجهة: ${a.sender_or_recipient || '-'} • ${a.document_date || ''}</p>
+            ${(a.file_url || a.local_preview) ? `
+                <a href="${a.file_url || a.local_preview}" target="_blank" class="inline-block mt-2 text-xs text-teal-700 font-bold underline">
+                    <i class="fa-solid fa-paperclip"></i> عرض الوثيقة (${a.source_type || 'مرفق'})
+                </a>` : ''}
+        </div>
+    `).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد مراسلات مطابقة</p>';
+}
+
+function renderFinances(finances) {
+    document.getElementById('finance-list').innerHTML = finances.map(f => {
+        const isInc = (f.transaction_type || '').startsWith('إيراد');
+        return `
+        <div class="bg-white p-3 rounded-xl shadow-sm flex justify-between items-center border-r-4 ${isInc ? 'border-green-600' : 'border-red-500'}">
+            <div>
+                <span class="text-[10px] font-bold text-gray-500">${f.transaction_type} • ${f.transaction_date}</span>
+                <h4 class="font-bold text-xs mt-0.5">${f.person_or_entity || '-'}</h4>
+                <p class="text-[11px] text-gray-500">${f.description || ''}</p>
+            </div>
+            <span class="font-extrabold text-sm ${isInc ? 'text-green-700' : 'text-red-600'}">
+                ${isInc ? '+' : '-'}${Number(f.amount || 0).toLocaleString()}
+            </span>
+        </div>`;
+    }).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد قيود مالية</p>';
+}
+
+function renderEvents(events) {
+    const html = events.map(e => `
+        <div class="bg-white p-3 rounded-xl shadow-sm border-r-4 border-teal-600">
+            <div class="flex justify-between text-[10px] text-gray-500 font-bold">
+                <span>${e.event_type}</span>
+                <span>${(e.event_date || '').replace('T', ' ')}</span>
+            </div>
+            <h4 class="font-bold text-xs mt-1">${e.title}</h4>
+            <p class="text-[11px] text-gray-500 mt-0.5"><i class="fa-solid fa-location-dot"></i> ${e.location || '-'}</p>
+        </div>
+    `).join('');
+    document.getElementById('events-list').innerHTML = html || '<p class="text-center text-xs text-gray-400 py-6">لا توجد فعاليات مضافة</p>';
+    document.getElementById('home-events-list').innerHTML = html || '<p class="text-gray-400 text-center py-2">لا توجد فعاليات مجدولة حالياً</p>';
+}
+
+async function updatePendingBadge() {
+    const count = await localDB.sync_queue.count();
+    const badge = document.getElementById('pending-count');
+    if (count > 0) {
+        badge.textContent = count;
+        badge.classList.remove('hidden');
+    } else {
+        badge.classList.add('hidden');
+    }
+}
+
+function updateConnectionUI(isOnline) {
+    const dot = document.getElementById('status-dot');
+    const text = document.getElementById('sync-text');
+    dot.className = `w-2.5 h-2.5 rounded-full ${isOnline ? 'bg-green-400' : 'bg-red-500'}`;
+    text.textContent = isOnline ? 'متصل' : 'وضع أوفلاين';
+}
+
+function switchTab(tabId) {
+    document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+    document.getElementById(tabId).classList.add('active');
+}
+
+function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+window.addEventListener('online', syncNow);
+window.addEventListener('offline', () => updateConnectionUI(false));
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+(async function bootApp() {
+    updateConnectionUI(navigator.onLine);
+    updatePendingBadge();
+    await refreshAllViews();
+
+    try {
+        const { data } = await supabaseClient.auth.getSession();
+        if (data?.session?.user) {
+            await initializeSession(data.session.user);
+        }
+    } catch (_) {}
+})();

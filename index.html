@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>نادي وحدة الحامي الرياضي - الإدارة الرقمية</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#0f766e">
+    <link rel="icon" type="image/jpeg" href="./logo.jpg">
+    <link rel="apple-touch-icon" href="./logo.jpg">
+
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/dexie/dist/dexie.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+        body { font-family: 'Cairo', sans-serif; background-color: #f3f4f6; padding-bottom: 84px; }
+        .tab-content { display: none; }
+        .tab-content.active { display: block; animation: fadeIn 0.22s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+        .scanner-filter { filter: contrast(1.35) grayscale(0.15) brightness(1.05); }
+
+        @media print {
+            body > *:not(#official-print-area) { display: none !important; }
+            #official-print-area { display: block !important; position: static; width: 100%; padding: 0; }
+            @page { size: A4 portrait; margin: 12mm; }
+        }
+    </style>
+</head>
+<body class="text-gray-800 select-none">
+
+    <!-- الشريط العلوي -->
+    <header class="bg-teal-700 text-white p-3.5 shadow-md sticky top-0 z-40 flex justify-between items-center">
+        <div class="flex items-center gap-2.5">
+            <img src="./logo.jpg" alt="شعار نادي وحدة الحامي الرياضي" class="w-10 h-10 rounded-full object-cover bg-white p-0.5 shadow">
+            <div>
+                <h1 class="font-bold text-sm sm:text-base leading-tight">نادي وحدة الحامي الرياضي</h1>
+                <p id="user-role-badge" class="text-[11px] text-teal-200">جاري التحميل...</p>
+            </div>
+        </div>
+
+        <button onclick="syncNow()" id="sync-btn" class="flex items-center gap-1.5 bg-teal-800 px-3 py-1.5 rounded-full text-xs font-semibold border border-teal-600 active:scale-95 transition">
+            <span id="status-dot" class="w-2.5 h-2.5 rounded-full bg-green-400"></span>
+            <span id="sync-text">متصل</span>
+            <span id="pending-count" class="hidden bg-amber-500 text-white px-1.5 rounded-full text-[10px]">0</span>
+        </button>
+    </header>
+
+    <!-- شاشة تسجيل الدخول -->
+    <div id="login-screen" class="fixed inset-0 bg-teal-800 z-50 flex flex-col justify-center items-center p-6 text-white">
+        <img src="./logo.jpg" alt="شعار نادي وحدة الحامي الرياضي" class="w-24 h-24 rounded-full object-cover bg-white p-1 mb-3 shadow-xl">
+        <h2 class="text-xl font-extrabold mb-0.5">نادي وحدة الحامي الرياضي</h2>
+        <p class="text-teal-200 text-xs mb-5">نظام الإدارة والأرشفة لمجلس الإدارة (11 عضواً)</p>
+
+        <div class="bg-white text-gray-800 p-5 rounded-2xl shadow-xl w-full max-w-sm space-y-3.5">
+            <div>
+                <label class="block text-xs font-bold mb-1 text-gray-600">البريد الإلكتروني للعضو</label>
+                <input type="email" id="login-email" value="elementsampang22@gmail.com" class="w-full p-2.5 border rounded-xl text-left text-sm" dir="ltr">
+            </div>
+            <div>
+                <label class="block text-xs font-bold mb-1 text-gray-600">كلمة المرور</label>
+                <input type="password" id="login-password" value="#Gisco222" class="w-full p-2.5 border rounded-xl text-left text-sm" dir="ltr">
+            </div>
+            <button onclick="handleLogin()" id="login-submit-btn" class="w-full bg-teal-700 text-white py-2.5 rounded-xl font-bold shadow hover:bg-teal-800 transition text-sm">
+                دخول إلى النظام
+            </button>
+            <p id="login-error" class="text-red-600 text-xs text-center hidden"></p>
+        </div>
+    </div>
+
+    <!-- المحتوى الرئيسي -->
+    <main class="p-3.5 max-w-lg mx-auto">
+
+        <!-- 1. الرئيسية -->
+        <section id="tab-home" class="tab-content active space-y-3.5">
+            <div class="grid grid-cols-2 gap-3">
+                <div class="bg-white p-3.5 rounded-2xl shadow-sm border-r-4 border-teal-600">
+                    <p class="text-xs text-gray-500">إجمالي المراسلات</p>
+                    <h3 id="stat-archives" class="text-2xl font-extrabold text-gray-800 mt-1">0</h3>
+                </div>
+                <div class="bg-white p-3.5 rounded-2xl shadow-sm border-r-4 border-amber-500">
+                    <p class="text-xs text-gray-500">رصيد الصندوق</p>
+                    <h3 id="stat-balance" class="text-xl font-extrabold text-gray-800 mt-1">0</h3>
+                </div>
+            </div>
+
+            <div class="bg-white p-3.5 rounded-2xl shadow-sm">
+                <h3 class="font-bold text-xs mb-2.5 text-gray-700">إجراءات سريعة</h3>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <button onclick="openScannerModal()" class="perm-add-archive flex flex-col items-center justify-center p-3 bg-teal-50 text-teal-800 rounded-xl border border-teal-200 active:scale-95 transition">
+                        <i class="fa-solid fa-camera text-xl mb-1"></i>
+                        <span class="text-xs font-bold">مسح ضوئي لمراسلة</span>
+                    </button>
+                    <button onclick="switchTab('tab-finance')" class="perm-finance flex flex-col items-center justify-center p-3 bg-amber-50 text-amber-800 rounded-xl border border-amber-200 active:scale-95 transition">
+                        <i class="fa-solid fa-coins text-xl mb-1"></i>
+                        <span class="text-xs font-bold">تسجيل اشتراك/مصروف</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-white p-3.5 rounded-2xl shadow-sm">
+                <h3 class="font-bold text-xs mb-2 text-gray-700">أقرب الفعاليات والتدريبات</h3>
+                <div id="home-events-list" class="space-y-2 text-xs text-gray-600">
+                    <p class="text-gray-400 text-center py-2">لا توجد فعاليات مجدولة حالياً</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- 2. الأرشيف الإداري -->
+        <section id="tab-archive" class="tab-content space-y-3">
+            <div class="flex justify-between items-center">
+                <h2 class="font-bold text-base">الأرشيف الإداري</h2>
+                <div class="flex gap-1.5">
+                    <button onclick="exportOfficialPDF('archives')" class="bg-gray-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold shadow flex items-center gap-1">
+                        <i class="fa-solid fa-file-pdf"></i> PDF
+                    </button>
+                    <button onclick="openScannerModal()" class="perm-add-archive bg-teal-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow flex items-center gap-1">
+                        <i class="fa-solid fa-plus"></i> إضافة مراسلة
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex gap-2">
+                <input type="text" id="archive-search" onkeyup="renderArchives()" placeholder="ابحث برقم الإشارة أو الموضوع..." class="w-full p-2.5 bg-white border rounded-xl text-xs">
+                <select id="archive-filter" onchange="renderArchives()" class="bg-white border rounded-xl px-2 text-xs font-semibold">
+                    <option value="all">الكل</option>
+                    <option value="وارد">الوارد</option>
+                    <option value="صادر">الصادر</option>
+                    <option value="قرار إداري">قرارات</option>
+                    <option value="محضر اجتماع">محاضر</option>
+                </select>
+            </div>
+
+            <div id="archive-list" class="space-y-2.5"></div>
+        </section>
+
+        <!-- 3. الإدارة المالية -->
+        <section id="tab-finance" class="tab-content space-y-3">
+            <div class="flex justify-between items-center">
+                <h2 class="font-bold text-base">الإدارة المالية</h2>
+                <div class="flex gap-1.5">
+                    <button onclick="exportOfficialPDF('finances')" class="bg-gray-800 text-white px-2.5 py-1.5 rounded-xl text-xs font-bold shadow flex items-center gap-1">
+                        <i class="fa-solid fa-file-pdf"></i> كشف PDF
+                    </button>
+                    <button onclick="openModal('finance-modal')" class="perm-finance bg-amber-600 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow">
+                        + قيد مالي
+                    </button>
+                </div>
+            </div>
+            <div id="finance-list" class="space-y-2"></div>
+        </section>
+
+        <!-- 4. الفعاليات والتدريبات -->
+        <section id="tab-events" class="tab-content space-y-3">
+            <div class="flex justify-between items-center">
+                <h2 class="font-bold text-base">الفعاليات والتدريبات</h2>
+                <button onclick="openModal('event-modal')" class="perm-events bg-teal-700 text-white px-3 py-1.5 rounded-xl text-xs font-bold shadow">
+                    + نشاط جديد
+                </button>
+            </div>
+            <div id="events-list" class="space-y-2"></div>
+        </section>
+
+        <!-- 5. لوحة تحكم الرئيس -->
+        <section id="tab-admin" class="tab-content space-y-3">
+            <div class="bg-teal-50 border border-teal-200 p-3 rounded-xl flex justify-between items-center">
+                <div>
+                    <h2 class="font-bold text-sm text-teal-900">صلاحيات مجلس الإدارة (11 عضواً)</h2>
+                    <p class="text-xs text-teal-700">فعّل أو أوقف صلاحيات كل عضو فوراً.</p>
+                </div>
+                <button onclick="handleLogout()" class="bg-red-600 text-white px-2.5 py-1.5 rounded-lg text-xs font-bold">خروج</button>
+            </div>
+            <div id="members-list" class="space-y-2.5"></div>
+        </section>
+
+    </main>
+
+    <!-- نافذة إضافة مراسلة / مسح ضوئي -->
+    <div id="archive-modal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-end sm:items-center justify-center p-2">
+        <div class="bg-white w-full max-w-md rounded-2xl p-4 space-y-3 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b pb-2">
+                <h3 class="font-bold text-sm">أرشفة مراسلة جديدة</h3>
+                <button onclick="closeModal('archive-modal')" class="text-gray-400 text-xl">&times;</button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+                <div>
+                    <label class="text-xs font-bold">نوع المراسلة</label>
+                    <select id="arc-type" class="w-full p-2 border rounded-lg text-xs mt-1">
+                        <option value="وارد">وارد (ورقي/إلكتروني)</option>
+                        <option value="صادر">صادر من النادي</option>
+                        <option value="قرار إداري">قرار إداري</option>
+                        <option value="محضر اجتماع">محضر اجتماع</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="text-xs font-bold">الرقم الإشاري</label>
+                    <input type="text" id="arc-ref" placeholder="مثال: و.ح/2026/14" class="w-full p-2 border rounded-lg text-xs mt-1">
+                </div>
+            </div>
+
+            <div>
+                <label class="text-xs font-bold">موضوع المراسلة</label>
+                <input type="text" id="arc-title" placeholder="عنوان أو ملخص الرسالة" class="w-full p-2 border rounded-lg text-xs mt-1">
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+                <div>
+                    <label class="text-xs font-bold">الجهة (المرسل / المستلم)</label>
+                    <input type="text" id="arc-entity" placeholder="مكتب الشباب والرياضة..." class="w-full p-2 border rounded-lg text-xs mt-1">
+                </div>
+                <div>
+                    <label class="text-xs font-bold">التاريخ</label>
+                    <input type="date" id="arc-date" class="w-full p-2 border rounded-lg text-xs mt-1">
+                </div>
+            </div>
+
+            <div class="bg-gray-50 p-3 rounded-xl border border-dashed border-gray-300 text-center space-y-2">
+                <p class="text-xs font-bold text-gray-600">إرفاق الوثيقة</p>
+                <div class="flex gap-2 justify-center">
+                    <label class="flex-1 bg-teal-700 text-white py-2 px-3 rounded-lg text-xs font-bold cursor-pointer flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-camera"></i> مسح بالكاميرا
+                        <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden" onchange="processScannedImage(event)">
+                    </label>
+                    <label class="flex-1 bg-gray-700 text-white py-2 px-3 rounded-lg text-xs font-bold cursor-pointer flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-file-arrow-up"></i> ملف إلكتروني
+                        <input type="file" id="file-input" accept=".pdf,.doc,.docx,.xlsx,image/*" class="hidden" onchange="processElectronicFile(event)">
+                    </label>
+                </div>
+                <div id="scan-preview-container" class="hidden mt-2">
+                    <img id="scan-preview" class="max-h-40 mx-auto rounded border scanner-filter">
+                    <span class="text-[10px] text-teal-700 font-bold block mt-1">تم تحسين التباين كمسح ضوئي وضغط الحجم ✓</span>
+                </div>
+                <p id="file-name-display" class="text-xs text-gray-600 font-semibold"></p>
+            </div>
+
+            <button onclick="saveArchiveItem()" class="w-full bg-teal-700 text-white py-2.5 rounded-xl font-bold text-sm shadow">
+                حفظ في الأرشيف (يعمل أوفلاين)
+            </button>
+        </div>
+    </div>
+
+    <!-- نافذة قيد مالي -->
+    <div id="finance-modal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-3">
+        <div class="bg-white w-full max-w-md rounded-2xl p-4 space-y-3">
+            <div class="flex justify-between items-center border-b pb-2">
+                <h3 class="font-bold text-sm">تسجيل حركة مالية</h3>
+                <button onclick="closeModal('finance-modal')" class="text-gray-400 text-xl">&times;</button>
+            </div>
+            <select id="fin-type" class="w-full p-2 border rounded-lg text-xs">
+                <option value="إيراد - اشتراك">إيراد - اشتراك عضو/لاعب</option>
+                <option value="إيراد - دعم/رسوم">إيراد - دعم أو رسوم</option>
+                <option value="مصروف - نشاط">مصروف - نشاط رياضي</option>
+                <option value="مصروف - إداري">مصروف - إداري</option>
+            </select>
+            <input type="number" id="fin-amount" placeholder="المبلغ" class="w-full p-2 border rounded-lg text-xs">
+            <input type="text" id="fin-person" placeholder="اسم العضو أو الجهة" class="w-full p-2 border rounded-lg text-xs">
+            <input type="text" id="fin-desc" placeholder="البيان / التفاصيل" class="w-full p-2 border rounded-lg text-xs">
+            <button onclick="saveFinanceItem()" class="w-full bg-amber-600 text-white py-2.5 rounded-xl font-bold text-sm">حفظ العملية</button>
+        </div>
+    </div>
+
+    <!-- نافذة فعالية جديدة -->
+    <div id="event-modal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-center justify-center p-3">
+        <div class="bg-white w-full max-w-md rounded-2xl p-4 space-y-3">
+            <div class="flex justify-between items-center border-b pb-2">
+                <h3 class="font-bold text-sm">إضافة فعالية أو تدريب</h3>
+                <button onclick="closeModal('event-modal')" class="text-gray-400 text-xl">&times;</button>
+            </div>
+            <input type="text" id="evt-title" placeholder="عنوان التدريب أو المباراة" class="w-full p-2 border rounded-lg text-xs">
+            <select id="evt-type" class="w-full p-2 border rounded-lg text-xs">
+                <option value="تدريب رياضي">تدريب رياضي</option>
+                <option value="مباراة/بطولة">مباراة / بطولة</option>
+                <option value="اجتماع إداري">اجتماع إداري</option>
+            </select>
+            <input type="text" id="evt-location" placeholder="المكان (مثال: ملعب النادي)" class="w-full p-2 border rounded-lg text-xs">
+            <input type="datetime-local" id="evt-date" class="w-full p-2 border rounded-lg text-xs">
+            <button onclick="saveEventItem()" class="w-full bg-teal-700 text-white py-2.5 rounded-xl font-bold text-sm">حفظ في الجدول</button>
+        </div>
+    </div>
+
+    <!-- قالب التقرير الرسمي PDF -->
+    <div id="official-print-area" class="hidden bg-white text-gray-900 p-8" dir="rtl">
+        <div class="flex justify-between items-center border-b-2 border-gray-800 pb-4 mb-6">
+            <div class="text-right space-y-0.5">
+                <h1 class="text-lg font-extrabold">نادي وحدة الحامي الرياضي الثقافي الاجتماعي</h1>
+                <p class="text-xs font-semibold text-gray-600">تأسس عام 1947م • مدينة الحامي</p>
+                <p id="pdf-report-title" class="text-xs font-bold text-teal-800 pt-1"></p>
+            </div>
+            <img src="./logo.jpg" alt="شعار النادي" class="w-20 h-20 object-contain">
+            <div class="text-left text-xs text-gray-600 space-y-1" dir="ltr">
+                <p class="font-bold text-gray-800">Wahdat AL-Hami Sports Club</p>
+                <p id="pdf-report-date"></p>
+                <p id="pdf-generated-by"></p>
+            </div>
+        </div>
+
+        <div id="pdf-summary-cards" class="grid grid-cols-3 gap-3 mb-5 text-xs"></div>
+
+        <table class="w-full border-collapse border border-gray-300 text-xs">
+            <thead id="pdf-table-head" class="bg-gray-100 font-bold"></thead>
+            <tbody id="pdf-table-body"></tbody>
+        </table>
+
+        <div class="mt-10 pt-6 border-t flex justify-between text-xs font-bold text-gray-700">
+            <div class="text-center">
+                <p>المسؤول المختص</p>
+                <p class="mt-8 text-gray-400">..........................</p>
+            </div>
+            <div class="text-center">
+                <p>الأمين العام</p>
+                <p class="mt-8 text-gray-400">..........................</p>
+            </div>
+            <div class="text-center">
+                <p>رئيس النادي</p>
+                <p class="mt-8 text-gray-400">..........................</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- شريط التنقل السفلي -->
+    <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-gray-200 flex justify-around py-2 z-40 text-[11px] font-bold text-gray-500">
+        <button onclick="switchTab('tab-home')" class="nav-btn text-teal-700 flex flex-col items-center gap-1">
+            <i class="fa-solid fa-house text-base"></i><span>الرئيسية</span>
+        </button>
+        <button onclick="switchTab('tab-archive')" class="nav-btn flex flex-col items-center gap-1">
+            <i class="fa-solid fa-folder-open text-base"></i><span>الأرشيف</span>
+        </button>
+        <button onclick="switchTab('tab-finance')" class="nav-btn perm-finance flex flex-col items-center gap-1">
+            <i class="fa-solid fa-wallet text-base"></i><span>المالية</span>
+        </button>
+        <button onclick="switchTab('tab-events')" class="nav-btn flex flex-col items-center gap-1">
+            <i class="fa-solid fa-calendar-days text-base"></i><span>الفعاليات</span>
+        </button>
+        <button onclick="switchTab('tab-admin')" id="nav-admin-btn" class="nav-btn hidden flex flex-col items-center gap-1 text-amber-700">
+            <i class="fa-solid fa-user-shield text-base"></i><span>الإدارة (11)</span>
+        </button>
+    </nav>
+
+    <script src="app.js"></script>
+</body>
+</html>
