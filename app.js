@@ -61,6 +61,7 @@ async function handleLogout() {
     location.reload();
 }
 
+
 async function initializeSession(user) {
     currentUser = user;
     document.getElementById('login-screen').classList.add('hidden');
