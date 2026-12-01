@@ -279,17 +279,19 @@ async function syncNow() {
                     .from('club-documents')
                     .upload(`docs/${safeName}`, item.file_blob, { upsert: true });
 
-                if (!uploadErr) {
+                if (uploadErr) {
+                    alert('تعذر رفع الملف المرفق إلى التخزين السحابي: ' + uploadErr.message);
+                } else {
                     const { data: urlData } = supabaseClient.storage
                         .from('club-documents')
                         .getPublicUrl(`docs/${safeName}`);
                     fileUrl = urlData?.publicUrl || null;
-                } else {
-                    console.warn('خطأ رفع الملف:', uploadErr.message);
                 }
             }
 
             const cleanPayload = { ...item.payload, sync_status: 'synced' };
+            delete cleanPayload.local_preview;
+            delete cleanPayload.local_id;
             if (fileUrl) cleanPayload.file_url = fileUrl;
 
             const { data: insertedRows, error } = await supabaseClient
@@ -297,7 +299,9 @@ async function syncNow() {
                 .insert([cleanPayload])
                 .select();
 
-            if (!error) {
+            if (error) {
+                alert(`تعذر مزامنة السجل (${item.table_name}): ${error.message}`);
+            } else {
                 if (item.table_name === 'archives' && item.local_id) {
                     await localDB.archives.update(item.local_id, {
                         sync_status: 'synced',
@@ -309,7 +313,7 @@ async function syncNow() {
                 await localDB.sync_queue.delete(item.queue_id);
             }
         } catch (err) {
-            console.error('فشلت مزامنة عنصر:', err);
+            alert('خطأ أثناء المزامنة: ' + err.message);
         }
     }
 
@@ -319,35 +323,6 @@ async function syncNow() {
     refreshAllViews();
 }
 
-async function openArchiveDocument(localId) {
-    const item = await localDB.archives.get(localId);
-    if (!item) return;
-
-    if (item.file_url && item.file_url.startsWith('http')) {
-        window.open(item.file_url, '_blank', 'noopener,noreferrer');
-        return;
-    }
-
-    if (item.local_preview && item.local_preview.startsWith('blob:')) {
-        try {
-            const res = await fetch(item.local_preview);
-            if (res.ok) {
-                window.open(item.local_preview, '_blank', 'noopener,noreferrer');
-                return;
-            }
-        } catch (_) {}
-    }
-
-    alert('الملف ما زال بانتظار المزامنة السحابية أو تم إغلاق الجلسة المحلية. تأكد من الاتصال بالإنترنت واضغط على زر المزامنة في الأعلى، أو أعد إرفاق الوثيقة.');
-}
-
-async function pullCloudData() {
-    const { data: cloudArchives } = await supabaseClient.from('archives').select('*').order('created_at', { ascending: false });
-    if (cloudArchives) {
-        await localDB.archives.where('sync_status').equals('synced').delete();
-        await localDB.archives.bulkAdd(cloudArchives);
-    }
-}
 
 // ==========================================
 // 7. لوحة تحكم رئيس النادي (إضافة وإدارة صلاحيات الأعضاء الـ 11)
