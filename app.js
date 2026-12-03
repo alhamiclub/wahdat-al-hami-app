@@ -226,24 +226,60 @@ async function openArchiveDocument(localId, encodedUrl = '') {
         if (dlLink) dlLink.href = targetUrl;
 
         const cleanUrlNoQuery = targetUrl.split('?')[0].toLowerCase();
+        const isPdf = cleanUrlNoQuery.endsWith('.pdf') || (doc?.file_name || '').toLowerCase().endsWith('.pdf');
         const isImage =
-            targetUrl.startsWith('blob:') ||
-            /\.(jpg|jpeg|png|webp|gif)$/i.test(cleanUrlNoQuery) ||
-            (doc?.source_type || '').includes('ورقي');
+            !isPdf &&
+            (targetUrl.startsWith('blob:') ||
+                /\.(jpg|jpeg|png|webp|gif)$/i.test(cleanUrlNoQuery) ||
+                (doc?.source_type || '').includes('ورقي'));
+
+        modal.classList.remove('hidden');
 
         if (isImage) {
             body.innerHTML = `
                 <img src="${targetUrl}" alt="${doc?.title || 'وثيقة'}" class="max-w-full max-h-[70vh] object-contain rounded-lg shadow bg-white" />
             `;
-        } else {
-            body.innerHTML = `
-                <iframe src="${targetUrl}" class="w-full h-[70vh] rounded-lg border bg-white" title="معاينة الملف"></iframe>
-            `;
+            return;
         }
 
-        modal.classList.remove('hidden');
+        if (isPdf && window.pdfjsLib) {
+            body.innerHTML = `<p class="text-xs text-gray-600 font-bold py-6">جاري تحميل صفحات ملف PDF وعرضها...</p>`;
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+                'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+            const loadingTask = window.pdfjsLib.getDocument(targetUrl);
+            const pdf = await loadingTask.promise;
+
+            const pagesContainer = document.createElement('div');
+            pagesContainer.className = 'w-full flex flex-col items-center gap-3';
+            body.innerHTML = '';
+            body.appendChild(pagesContainer);
+
+            const maxPagesToRender = Math.min(pdf.numPages, 15);
+            for (let pageNum = 1; pageNum <= maxPagesToRender; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const containerWidth = Math.max((body.clientWidth || 340) - 16, 260);
+                const unscaledViewport = page.getViewport({ scale: 1 });
+                const scale = containerWidth / unscaledViewport.width;
+                const viewport = page.getViewport({ scale });
+
+                const canvas = document.createElement('canvas');
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+                canvas.className = 'max-w-full rounded-lg shadow bg-white border';
+
+                const ctx = canvas.getContext('2d');
+                await page.render({ canvasContext: ctx, viewport }).promise;
+                pagesContainer.appendChild(canvas);
+            }
+            return;
+        }
+
+        body.innerHTML = `
+            <iframe src="${targetUrl}" class="w-full h-[70vh] rounded-lg border bg-white" title="معاينة الملف"></iframe>
+        `;
     } catch (err) {
-        alert('تعذر فتح الوثيقة: ' + err.message);
+        alert('تعذر عرض الوثيقة داخل التطبيق: ' + err.message);
     }
 }
 
