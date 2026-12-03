@@ -22,6 +22,7 @@ let currentMemberProfile = null;
 let selectedFileBlob = null;
 let selectedFileName = '';
 let selectedSourceType = 'إلكتروني';
+let isSyncRunning = false;
 
 // ==========================================
 // 3. إدارة الدخول والصلاحيات (11 عضواً)
@@ -60,7 +61,6 @@ async function handleLogout() {
     localStorage.removeItem('member_profile');
     location.reload();
 }
-
 
 async function initializeSession(user) {
     currentUser = user;
@@ -187,6 +187,30 @@ function processElectronicFile(event) {
     document.getElementById('file-name-display').textContent = `الملف المرفق: ${file.name}`;
 }
 
+async function openArchiveDocument(localId, encodedUrl = '') {
+    try {
+        let doc = null;
+        if (localId !== undefined && localId !== null && localId !== '') {
+            doc = await localDB.archives.get(Number(localId));
+        }
+
+        const decodedUrl = encodedUrl ? decodeURIComponent(encodedUrl) : '';
+        const targetUrl = doc?.file_url || doc?.local_preview || decodedUrl;
+
+        if (!targetUrl) {
+            alert('عذراً، لا يوجد رابط ملف مرفق لهذه الوثيقة أو لم يكتمل رفعه إلى التخزين السحابي.');
+            return;
+        }
+
+        const win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+        if (!win) {
+            window.location.href = targetUrl;
+        }
+    } catch (err) {
+        alert('تعذر فتح الوثيقة: ' + err.message);
+    }
+}
+
 // ==========================================
 // 5. الحفظ المحلي (Offline) وطابور المزامنة
 // ==========================================
@@ -260,70 +284,150 @@ async function saveEventItem() {
 }
 
 // ==========================================
-// 6. محرك المزامنة التلقائية
+// 6. محرك المزامنة التلقائية والسحب من السحابة
 // ==========================================
+async function pullCloudData() {
+    if (!navigator.onLine || !currentUser) return;
+
+    try {
+        const { data: cloudArchives, error: arcErr } = await supabaseClient
+            .from('archives')
+            .select('*')
+            .order('id', { ascending: false });
+
+        if (!arcErr && Array.isArray(cloudArchives)) {
+            const pendingArcs = await localDB.archives.where('sync_status').equals('pending').toArray();
+            await localDB.archives.clear();
+
+            for (const row of cloudArchives) {
+                await localDB.archives.add({
+                    ...row,
+                    sync_status: 'synced',
+                    local_preview: null
+                });
+            }
+            for (const p of pendingArcs) {
+                const { local_id, ...rest } = p;
+                await localDB.archives.add(rest);
+            }
+        }
+
+        const { data: cloudFinances, error: finErr } = await supabaseClient
+            .from('finances')
+            .select('*')
+            .order('id', { ascending: false });
+
+        if (!finErr && Array.isArray(cloudFinances)) {
+            const pendingFin = await localDB.finances.where('sync_status').equals('pending').toArray();
+            await localDB.finances.clear();
+
+            for (const row of cloudFinances) {
+                await localDB.finances.add({ ...row, sync_status: 'synced' });
+            }
+            for (const p of pendingFin) {
+                const { local_id, ...rest } = p;
+                await localDB.finances.add(rest);
+            }
+        }
+
+        const { data: cloudEvents, error: evtErr } = await supabaseClient
+            .from('club_events')
+            .select('*')
+            .order('id', { ascending: false });
+
+        if (!evtErr && Array.isArray(cloudEvents)) {
+            const pendingEvt = await localDB.events.where('sync_status').equals('pending').toArray();
+            await localDB.events.clear();
+
+            for (const row of cloudEvents) {
+                await localDB.events.add({ ...row, sync_status: 'synced' });
+            }
+            for (const p of pendingEvt) {
+                const { local_id, ...rest } = p;
+                await localDB.events.add(rest);
+            }
+        }
+    } catch (err) {
+        console.error('تعذر سحب البيانات من السحابة:', err);
+    }
+}
+
 async function syncNow() {
     if (!navigator.onLine) {
         updateConnectionUI(false);
         return;
     }
+    if (isSyncRunning) return;
+
+    isSyncRunning = true;
     updateConnectionUI(true);
-    document.getElementById('sync-text').textContent = 'جاري المزامنة...';
+    const syncTextEl = document.getElementById('sync-text');
+    if (syncTextEl) syncTextEl.textContent = 'جاري المزامنة...';
 
-    const queue = await localDB.sync_queue.toArray();
-    for (const item of queue) {
-        try {
-            let fileUrl = null;
-            if (item.file_blob) {
-                const safeName = sanitizeStorageFileName(item.file_name);
-                const { error: uploadErr } = await supabaseClient.storage
-                    .from('club-documents')
-                    .upload(`docs/${safeName}`, item.file_blob, { upsert: true });
+    try {
+        const queue = await localDB.sync_queue.toArray();
+        for (const item of queue) {
+            try {
+                let fileUrl = item.payload?.file_url || null;
 
-                if (uploadErr) {
-                    alert('تعذر رفع الملف المرفق إلى التخزين السحابي: ' + uploadErr.message);
-                } else {
-                    const { data: urlData } = supabaseClient.storage
+                if (item.file_blob) {
+                    const safeName = sanitizeStorageFileName(item.file_name || 'document');
+                    const filePath = `docs/${safeName}`;
+
+                    const { error: uploadErr } = await supabaseClient.storage
                         .from('club-documents')
-                        .getPublicUrl(`docs/${safeName}`);
-                    fileUrl = urlData?.publicUrl || null;
+                        .upload(filePath, item.file_blob, { upsert: true });
+
+                    if (uploadErr) {
+                        alert('تعذر رفع الملف المرفق إلى التخزين السحابي: ' + uploadErr.message);
+                    } else {
+                        const { data: urlData } = supabaseClient.storage
+                            .from('club-documents')
+                            .getPublicUrl(filePath);
+                        fileUrl = urlData?.publicUrl || null;
+                    }
                 }
-            }
 
-            const cleanPayload = { ...item.payload, sync_status: 'synced' };
-            delete cleanPayload.local_preview;
-            delete cleanPayload.local_id;
-            if (fileUrl) cleanPayload.file_url = fileUrl;
+                const cleanPayload = { ...item.payload, sync_status: 'synced' };
+                delete cleanPayload.local_preview;
+                delete cleanPayload.local_id;
+                if (fileUrl) cleanPayload.file_url = fileUrl;
 
-            const { data: insertedRows, error } = await supabaseClient
-                .from(item.table_name)
-                .insert([cleanPayload])
-                .select();
+                const { data: insertedRows, error } = await supabaseClient
+                    .from(item.table_name)
+                    .insert([cleanPayload])
+                    .select();
 
-            if (error) {
-                alert(`تعذر مزامنة السجل (${item.table_name}): ${error.message}`);
-            } else {
-                if (item.table_name === 'archives' && item.local_id) {
-                    await localDB.archives.update(item.local_id, {
-                        sync_status: 'synced',
-                        file_url: fileUrl || item.payload.file_url || null,
-                        local_preview: null,
-                        id: insertedRows?.[0]?.id || undefined
-                    });
+                if (error) {
+                    alert(`تعذر مزامنة السجل (${item.table_name}): ${error.message}`);
+                } else {
+                    if (item.table_name === 'archives' && item.local_id) {
+                        await localDB.archives.update(item.local_id, {
+                            sync_status: 'synced',
+                            file_url: fileUrl || item.payload.file_url || null,
+                            local_preview: null,
+                            id: insertedRows?.[0]?.id || undefined
+                        });
+                    }
+                    await localDB.sync_queue.delete(item.queue_id);
                 }
-                await localDB.sync_queue.delete(item.queue_id);
+            } catch (itemErr) {
+                alert('خطأ أثناء مزامنة عنصر: ' + itemErr.message);
             }
-        } catch (err) {
-            alert('خطأ أثناء المزامنة: ' + err.message);
+        }
+
+        await pullCloudData();
+    } catch (err) {
+        console.error('خطأ أثناء المزامنة:', err);
+    } finally {
+        isSyncRunning = false;
+        updatePendingBadge();
+        await refreshAllViews();
+        if (syncTextEl) {
+            syncTextEl.textContent = navigator.onLine ? 'متصل ومحدّث' : 'وضع أوفلاين';
         }
     }
-
-    await pullCloudData();
-    document.getElementById('sync-text').textContent = 'متصل ومحدّث';
-    updatePendingBadge();
-    refreshAllViews();
 }
-
 
 // ==========================================
 // 7. لوحة تحكم رئيس النادي (إضافة وإدارة صلاحيات الأعضاء الـ 11)
@@ -584,7 +688,12 @@ async function renderArchives(preloadedList = null) {
         return matchSearch && matchFilter;
     });
 
-    document.getElementById('archive-list').innerHTML = filtered.map(a => `
+    document.getElementById('archive-list').innerHTML = filtered.map(a => {
+        const hasDoc = Boolean(a.file_url || a.local_preview);
+        const safeUrl = encodeURIComponent(a.file_url || a.local_preview || '');
+        const localKey = a.local_id ?? '';
+
+        return `
         <div class="bg-white p-3.5 rounded-xl shadow-sm border-r-4 ${a.archive_type === 'وارد' ? 'border-blue-600' : 'border-teal-600'}">
             <div class="flex justify-between items-start">
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100">${a.archive_type} | ${a.ref_number}</span>
@@ -594,12 +703,12 @@ async function renderArchives(preloadedList = null) {
             </div>
             <h4 class="font-bold text-sm mt-1.5">${a.title}</h4>
             <p class="text-xs text-gray-500 mt-0.5">الجهة: ${a.sender_or_recipient || '-'} • ${a.document_date || ''}</p>
-            ${(a.file_url || a.local_preview) ? `
-                <button type="button" onclick="openArchiveDocument(${a.local_id})" class="inline-block mt-2 text-xs text-teal-700 font-bold underline">
+            ${hasDoc ? `
+                <button type="button" onclick="openArchiveDocument('${localKey}', '${safeUrl}')" class="inline-block mt-2 text-xs text-teal-700 font-bold underline">
                     <i class="fa-solid fa-paperclip"></i> عرض الوثيقة (${a.source_type || 'مرفق'})
                 </button>` : ''}
-        </div>
-    `).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد مراسلات مطابقة</p>';
+        </div>`;
+    }).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد مراسلات مطابقة</p>';
 }
 
 function renderFinances(finances) {
