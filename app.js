@@ -187,6 +187,13 @@ function processElectronicFile(event) {
     document.getElementById('file-name-display').textContent = `الملف المرفق: ${file.name}`;
 }
 
+function closeDocViewer() {
+    const modal = document.getElementById('doc-viewer-modal');
+    const body = document.getElementById('doc-viewer-body');
+    if (body) body.innerHTML = '';
+    if (modal) modal.classList.add('hidden');
+}
+
 async function openArchiveDocument(localId, encodedUrl = '') {
     try {
         let doc = null;
@@ -202,10 +209,39 @@ async function openArchiveDocument(localId, encodedUrl = '') {
             return;
         }
 
-        const win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
-        if (!win) {
-            window.location.href = targetUrl;
+        const modal = document.getElementById('doc-viewer-modal');
+        const body = document.getElementById('doc-viewer-body');
+        const titleEl = document.getElementById('doc-viewer-title');
+        const extLink = document.getElementById('doc-viewer-external');
+        const dlLink = document.getElementById('doc-viewer-download');
+
+        if (!modal || !body) {
+            const win = window.open(targetUrl, '_blank', 'noopener,noreferrer');
+            if (!win) window.location.href = targetUrl;
+            return;
         }
+
+        if (titleEl) titleEl.textContent = doc?.title ? `معاينة: ${doc.title}` : 'معاينة الوثيقة';
+        if (extLink) extLink.href = targetUrl;
+        if (dlLink) dlLink.href = targetUrl;
+
+        const cleanUrlNoQuery = targetUrl.split('?')[0].toLowerCase();
+        const isImage =
+            targetUrl.startsWith('blob:') ||
+            /\.(jpg|jpeg|png|webp|gif)$/i.test(cleanUrlNoQuery) ||
+            (doc?.source_type || '').includes('ورقي');
+
+        if (isImage) {
+            body.innerHTML = `
+                <img src="${targetUrl}" alt="${doc?.title || 'وثيقة'}" class="max-w-full max-h-[70vh] object-contain rounded-lg shadow bg-white" />
+            `;
+        } else {
+            body.innerHTML = `
+                <iframe src="${targetUrl}" class="w-full h-[70vh] rounded-lg border bg-white" title="معاينة الملف"></iframe>
+            `;
+        }
+
+        modal.classList.remove('hidden');
     } catch (err) {
         alert('تعذر فتح الوثيقة: ' + err.message);
     }
