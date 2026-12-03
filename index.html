@@ -177,6 +177,35 @@
 
     </main>
 
+    <!-- نافذة معاينة الوثيقة داخل التطبيق -->
+    <div id="doc-viewer-modal" class="fixed inset-0 bg-black/75 z-50 hidden flex items-center justify-center p-3">
+        <div class="bg-white w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div class="bg-teal-800 text-white px-4 py-3 flex justify-between items-center">
+                <h3 id="doc-viewer-title" class="font-bold text-sm truncate">معاينة الوثيقة</h3>
+                <button type="button" onclick="closeDocViewer()" class="text-white hover:text-gray-200 text-lg font-bold px-2">
+                    &times;
+                </button>
+            </div>
+
+            <div id="doc-viewer-body" class="p-3 bg-gray-100 flex-1 overflow-auto flex items-center justify-center min-h-[320px]">
+            </div>
+
+            <div class="bg-gray-50 px-4 py-3 border-t flex justify-between items-center gap-2 text-xs">
+                <button type="button" onclick="closeDocViewer()" class="px-4 py-2 rounded-lg bg-gray-200 hover:bg-gray-300 font-bold text-gray-800">
+                    إغلاق
+                </button>
+                <div class="flex items-center gap-2">
+                    <a id="doc-viewer-external" href="#" target="_blank" rel="noopener noreferrer" class="px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-bold">
+                        فتح في نافذة جديدة
+                    </a>
+                    <a id="doc-viewer-download" href="#" download class="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold">
+                        تنزيل الملف
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- نافذة إضافة مراسلة / مسح ضوئي -->
     <div id="archive-modal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-end sm:items-center justify-center p-2">
         <div class="bg-white w-full max-w-md rounded-2xl p-4 space-y-3 max-h-[90vh] overflow-y-auto">
