@@ -49,6 +49,8 @@ let selectedSourceType = 'إلكتروني';
 let selectedArchiveYear = 'all';
 let isSyncRunning = false;
 let isLoginSubmitting = false;
+let editingArchiveLocalId = null;
+let batchSelectedFiles = [];
 
 // ==========================================
 // 3. إدارة الدخول والصلاحيات (11 عضواً)
@@ -215,7 +217,7 @@ function applyPermissionsUI(profile) {
 }
 
 // ==========================================
-// 4. أقسام الأرشيف والسنوات والمعاينة والمسح الضوئي
+// 4. أقسام الأرشيف والسنوات والمعاينة والمسح الضوئي والرفع المتعدد
 // ==========================================
 async function ensureDefaultSections() {
     if (!localDB.archive_sections) return;
@@ -225,7 +227,9 @@ async function ensureDefaultSections() {
             { name: 'مراسلات رسمية' },
             { name: 'قرارات إدارية' },
             { name: 'محاضر اجتماعات' },
-            { name: 'عقود واتفاقيات' }
+            { name: 'عقود واتفاقيات' },
+            { name: 'بطولات ومشاركات' },
+            { name: 'تقارير مالية وإدارية' }
         ]);
     }
 }
@@ -316,19 +320,61 @@ function selectArchiveYear(year) {
     renderArchives();
 }
 
-async function openScannerModal() {
-    await populateArchiveSectionsUI();
-    document.getElementById('arc-date').valueAsDate = new Date();
+function resetArchiveFormState() {
+    editingArchiveLocalId = null;
+    batchSelectedFiles = [];
     selectedFileBlob = null;
     selectedFileName = '';
-    document.getElementById('scan-preview-container').classList.add('hidden');
-    document.getElementById('file-name-display').textContent = '';
+    selectedSourceType = 'إلكتروني';
+
+    const refEl = document.getElementById('arc-ref');
+    const titleEl = document.getElementById('arc-title');
+    const entityEl = document.getElementById('arc-entity');
+    const camEl = document.getElementById('camera-input');
+    const fileEl = document.getElementById('file-input');
+    const batchEl = document.getElementById('batch-files-input');
+    const previewBox = document.getElementById('scan-preview-container');
+    const fileDisp = document.getElementById('file-name-display');
+    const batchBox = document.getElementById('batch-files-preview');
+    const saveBtn = document.getElementById('save-archive-btn');
+    const modalTitle = document.querySelector('#archive-modal h3');
+
+    if (refEl) refEl.value = '';
+    if (titleEl) {
+        titleEl.value = '';
+        titleEl.placeholder = 'عنوان أو ملخص الرسالة';
+    }
+    if (entityEl) entityEl.value = '';
+    if (camEl) camEl.value = '';
+    if (fileEl) fileEl.value = '';
+    if (batchEl) batchEl.value = '';
+    if (previewBox) previewBox.classList.add('hidden');
+    if (fileDisp) fileDisp.textContent = '';
+    if (batchBox) {
+        batchBox.innerHTML = '';
+        batchBox.classList.add('hidden');
+    }
+    if (saveBtn) saveBtn.textContent = 'حفظ في الأرشيف (يعمل أوفلاين)';
+    if (modalTitle) modalTitle.textContent = 'أرشفة مراسلة جديدة';
+}
+
+async function openScannerModal() {
+    await populateArchiveSectionsUI();
+    resetArchiveFormState();
+    document.getElementById('arc-date').valueAsDate = new Date();
     openModal('archive-modal');
 }
 
 function processScannedImage(event) {
     const file = event.target.files[0];
     if (!file) return;
+
+    batchSelectedFiles = [];
+    const batchBox = document.getElementById('batch-files-preview');
+    if (batchBox) {
+        batchBox.innerHTML = '';
+        batchBox.classList.add('hidden');
+    }
 
     selectedSourceType = 'ورقي ممسوح ضوئياً';
     const reader = new FileReader();
@@ -366,13 +412,125 @@ function sanitizeStorageFileName(rawName) {
 }
 
 function processElectronicFile(event) {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (!file) return;
+
+    batchSelectedFiles = [];
+    const batchBox = document.getElementById('batch-files-preview');
+    if (batchBox) {
+        batchBox.innerHTML = '';
+        batchBox.classList.add('hidden');
+    }
+
     selectedSourceType = 'إلكتروني';
     selectedFileBlob = file;
     selectedFileName = sanitizeStorageFileName(file.name);
     document.getElementById('scan-preview-container').classList.add('hidden');
     document.getElementById('file-name-display').textContent = `الملف المرفق: ${file.name}`;
+}
+
+function processBatchFiles(event) {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+
+    editingArchiveLocalId = null;
+    selectedFileBlob = null;
+    selectedFileName = '';
+    selectedSourceType = 'إلكتروني (دفعة)';
+    batchSelectedFiles = files;
+
+    document.getElementById('scan-preview-container').classList.add('hidden');
+    document.getElementById('file-name-display').textContent = `تم اختيار (${files.length}) ملفات للرفع دفعة واحدة`;
+
+    const batchBox = document.getElementById('batch-files-preview');
+    if (batchBox) {
+        batchBox.innerHTML = files.map((f, idx) =>
+            `<div class="truncate">${idx + 1}. ${f.name}</div>`
+        ).join('');
+        batchBox.classList.remove('hidden');
+    }
+
+    const titleEl = document.getElementById('arc-title');
+    if (titleEl && !titleEl.value.trim()) {
+        titleEl.placeholder = 'اختياري: يُستخدم اسم كل ملف كعنوان تلقائياً إذا ترك فارغاً';
+    }
+
+    const saveBtn = document.getElementById('save-archive-btn');
+    if (saveBtn) saveBtn.textContent = `حفظ (${files.length}) ملفات في الأرشيف`;
+}
+
+async function openEditArchiveModal(localId) {
+    const doc = await localDB.archives.get(Number(localId));
+    if (!doc) return alert('تعذر العثور على المراسلة المطلوبة');
+
+    await populateArchiveSectionsUI();
+    resetArchiveFormState();
+
+    editingArchiveLocalId = doc.local_id;
+    document.getElementById('arc-type').value = doc.archive_type || 'وارد';
+    document.getElementById('arc-ref').value = doc.ref_number || '';
+    document.getElementById('arc-date').value = doc.document_date || new Date().toISOString().slice(0, 10);
+    document.getElementById('arc-title').value = doc.title || '';
+    document.getElementById('arc-entity').value = doc.sender_or_recipient || '';
+
+    const secSelect = document.getElementById('arc-section');
+    if (secSelect) {
+        const secName = doc.section_name || 'مراسلات رسمية';
+        if (![...secSelect.options].some(o => o.value === secName)) {
+            const opt = document.createElement('option');
+            opt.value = secName;
+            opt.textContent = secName;
+            secSelect.appendChild(opt);
+        }
+        secSelect.value = secName;
+    }
+
+    if (doc.file_name || doc.file_url) {
+        document.getElementById('file-name-display').textContent = 'يوجد مرفق محفوظ مسبقاً (يمكنك استبداله بإرفاق ملف جديد)';
+    }
+
+    const modalTitle = document.querySelector('#archive-modal h3');
+    const saveBtn = document.getElementById('save-archive-btn');
+    if (modalTitle) modalTitle.textContent = 'تعديل بيانات المراسلة';
+    if (saveBtn) saveBtn.textContent = 'حفظ التعديلات';
+
+    openModal('archive-modal');
+}
+
+async function deleteArchiveItem(localId) {
+    const perms = currentMemberProfile?.permissions || {};
+    if (!currentMemberProfile?.is_admin && !perms.can_delete_archive) {
+        return alert('ليس لديك صلاحية حذف المراسلات.');
+    }
+
+    const doc = await localDB.archives.get(Number(localId));
+    if (!doc) return;
+
+    const ok = confirm(`هل أنت متأكد من حذف المراسلة: "${doc.title}"؟`);
+    if (!ok) return;
+
+    try {
+        await localDB.archives.delete(Number(localId));
+
+        const queuedItems = await localDB.sync_queue.toArray();
+        for (const q of queuedItems) {
+            if (q.table_name === 'archives' && Number(q.local_id) === Number(localId)) {
+                await localDB.sync_queue.delete(q.queue_id);
+            }
+        }
+
+        if (navigator.onLine && doc.id) {
+            const { error } = await supabaseClient.from('archives').delete().eq('id', doc.id);
+            if (error) {
+                alert('تم الحذف محلياً، ولكن تعذر الحذف من السحابة: ' + error.message);
+            }
+        }
+
+        await refreshAllViews();
+        await updatePendingBadge();
+    } catch (err) {
+        alert('تعذر حذف المراسلة: ' + err.message);
+    }
 }
 
 function closeDocViewer() {
@@ -477,21 +635,148 @@ async function openArchiveDocument(localId, encodedUrl = '') {
 async function saveArchiveItem() {
     const selectedDate = document.getElementById('arc-date').value || new Date().toISOString().slice(0, 10);
     const sectionName = document.getElementById('arc-section')?.value || 'مراسلات رسمية';
+    const archiveType = document.getElementById('arc-type').value;
+    const refNumber = (document.getElementById('arc-ref').value || '').trim() || 'بدون رقم';
+    const baseTitle = (document.getElementById('arc-title').value || '').trim();
+    const entityName = (document.getElementById('arc-entity').value || '').trim();
+
+    if (editingArchiveLocalId !== null) {
+        if (!baseTitle) return alert('يرجى كتابة موضوع المراسلة');
+        const existingDoc = await localDB.archives.get(Number(editingArchiveLocalId));
+        if (!existingDoc) return alert('السجل غير موجود');
+
+        const updatedFields = {
+            ref_number: refNumber,
+            title: baseTitle,
+            archive_type: archiveType,
+            section_name: sectionName,
+            sender_or_recipient: entityName,
+            document_date: selectedDate,
+            sync_status: navigator.onLine && existingDoc.id ? 'synced' : 'pending'
+        };
+
+        if (selectedFileBlob) {
+            updatedFields.local_preview = URL.createObjectURL(selectedFileBlob);
+            updatedFields.file_name = selectedFileName;
+        }
+
+        await localDB.archives.update(Number(editingArchiveLocalId), updatedFields);
+
+        if (navigator.onLine && existingDoc.id) {
+            let fileUrl = existingDoc.file_url || null;
+            if (selectedFileBlob) {
+                const safeName = sanitizeStorageFileName(selectedFileName || 'document');
+                const filePath = `docs/${safeName}`;
+                const { error: upErr } = await supabaseClient.storage
+                    .from('club-documents')
+                    .upload(filePath, selectedFileBlob, { upsert: true });
+                if (!upErr) {
+                    const { data: urlData } = supabaseClient.storage
+                        .from('club-documents')
+                        .getPublicUrl(filePath);
+                    fileUrl = urlData?.publicUrl || fileUrl;
+                }
+            }
+
+            const cloudUpdatePayload = {
+                ref_number: refNumber,
+                title: baseTitle,
+                archive_type: archiveType,
+                section_name: sectionName,
+                sender_or_recipient: entityName,
+                document_date: selectedDate,
+                ...(fileUrl ? { file_url: fileUrl } : {})
+            };
+
+            const { error: dbErr } = await supabaseClient
+                .from('archives')
+                .update(cloudUpdatePayload)
+                .eq('id', existingDoc.id);
+
+            if (dbErr) {
+                await localDB.archives.update(Number(editingArchiveLocalId), { sync_status: 'pending' });
+                alert('تم حفظ التعديل محلياً، وسيتم رفعه عند توفر الاتصال: ' + dbErr.message);
+            } else if (fileUrl) {
+                await localDB.archives.update(Number(editingArchiveLocalId), { file_url: fileUrl });
+            }
+        } else {
+            await localDB.sync_queue.add({
+                table_name: 'archives',
+                local_id: Number(editingArchiveLocalId),
+                payload: {
+                    ...existingDoc,
+                    ...updatedFields,
+                    id: existingDoc.id,
+                    local_preview: undefined
+                },
+                file_blob: selectedFileBlob,
+                file_name: selectedFileName
+            });
+        }
+
+        closeModal('archive-modal');
+        resetArchiveFormState();
+        await refreshAllViews();
+        await updatePendingBadge();
+        return;
+    }
+
+    if (batchSelectedFiles.length > 0) {
+        for (let i = 0; i < batchSelectedFiles.length; i++) {
+            const file = batchSelectedFiles[i];
+            const cleanFileTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+            const itemTitle = batchSelectedFiles.length === 1 && baseTitle
+                ? baseTitle
+                : (baseTitle ? `${baseTitle} (${i + 1}) - ${cleanFileTitle}` : (cleanFileTitle || `وثيقة ${i + 1}`));
+
+            const safeFileName = sanitizeStorageFileName(file.name);
+            const record = {
+                ref_number: batchSelectedFiles.length > 1 && refNumber !== 'بدون رقم' ? `${refNumber}/${i + 1}` : refNumber,
+                title: itemTitle,
+                archive_type: archiveType,
+                section_name: sectionName,
+                source_type: 'إلكتروني (دفعة)',
+                sender_or_recipient: entityName,
+                document_date: selectedDate,
+                file_name: safeFileName,
+                created_by: currentUser?.id,
+                sync_status: 'pending',
+                local_preview: URL.createObjectURL(file)
+            };
+
+            const localId = await localDB.archives.add(record);
+            await localDB.sync_queue.add({
+                table_name: 'archives',
+                local_id: localId,
+                payload: { ...record, local_preview: undefined },
+                file_blob: file,
+                file_name: safeFileName
+            });
+        }
+
+        closeModal('archive-modal');
+        resetArchiveFormState();
+        await refreshAllViews();
+        await updatePendingBadge();
+        if (navigator.onLine) syncNow();
+        return;
+    }
+
+    if (!baseTitle) return alert('يرجى كتابة موضوع المراسلة');
 
     const record = {
-        ref_number: document.getElementById('arc-ref').value || 'بدون رقم',
-        title: document.getElementById('arc-title').value,
-        archive_type: document.getElementById('arc-type').value,
+        ref_number: refNumber,
+        title: baseTitle,
+        archive_type: archiveType,
         section_name: sectionName,
         source_type: selectedSourceType,
-        sender_or_recipient: document.getElementById('arc-entity').value,
+        sender_or_recipient: entityName,
         document_date: selectedDate,
+        file_name: selectedFileName || null,
         created_by: currentUser?.id,
         sync_status: 'pending',
         local_preview: selectedFileBlob ? URL.createObjectURL(selectedFileBlob) : null
     };
-
-    if (!record.title) return alert('يرجى كتابة موضوع المراسلة');
 
     const localId = await localDB.archives.add(record);
     await localDB.sync_queue.add({
@@ -502,11 +787,8 @@ async function saveArchiveItem() {
         file_name: selectedFileName
     });
 
-    document.getElementById('arc-ref').value = '';
-    document.getElementById('arc-title').value = '';
-    document.getElementById('arc-entity').value = '';
-
     closeModal('archive-modal');
+    resetArchiveFormState();
     await refreshAllViews();
     await updatePendingBadge();
     if (navigator.onLine) syncNow();
@@ -1078,6 +1360,10 @@ async function renderArchives(preloadedList = null) {
     const filter = document.getElementById('archive-filter')?.value || 'all';
     const sectionFilter = document.getElementById('archive-section-filter')?.value || 'all';
 
+    const perms = currentMemberProfile?.permissions || {};
+    const canDelete = Boolean(currentMemberProfile?.is_admin || perms.can_delete_archive);
+    const canEdit = Boolean(currentMemberProfile?.is_admin || perms.can_add_archive);
+
     const filtered = archives.filter(a => {
         const matchSearch = (a.title || '').toLowerCase().includes(search) || (a.ref_number || '').toLowerCase().includes(search);
         const matchFilter = filter === 'all' || a.archive_type === filter;
@@ -1108,10 +1394,24 @@ async function renderArchives(preloadedList = null) {
             </div>
             <h4 class="font-bold text-sm mt-1.5">${a.title}</h4>
             <p class="text-xs text-gray-500 mt-0.5">الجهة: ${a.sender_or_recipient || '-'} • ${a.document_date || ''}</p>
-            ${hasDoc ? `
-                <button type="button" onclick="openArchiveDocument('${localKey}', '${safeUrl}')" class="inline-block mt-2 text-xs text-blue-800 font-bold underline">
-                    <i class="fa-solid fa-paperclip"></i> عرض الوثيقة (${a.source_type || 'مرفق'})
-                </button>` : ''}
+            <div class="mt-2.5 pt-2 border-t flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                    ${hasDoc ? `
+                        <button type="button" onclick="openArchiveDocument('${localKey}', '${safeUrl}')" class="text-xs text-blue-800 font-bold underline">
+                            <i class="fa-solid fa-paperclip"></i> عرض الوثيقة (${a.source_type || 'مرفق'})
+                        </button>` : '<span class="text-[11px] text-gray-400">بدون مرفق</span>'}
+                </div>
+                <div class="flex items-center gap-1.5">
+                    ${canEdit && localKey !== '' ? `
+                        <button type="button" onclick="openEditArchiveModal(${localKey})" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-800 hover:bg-blue-100 text-[11px] font-bold flex items-center gap-1">
+                            <i class="fa-solid fa-pen"></i> تعديل
+                        </button>` : ''}
+                    ${canDelete && localKey !== '' ? `
+                        <button type="button" onclick="deleteArchiveItem(${localKey})" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 hover:bg-red-100 text-[11px] font-bold flex items-center gap-1">
+                            <i class="fa-solid fa-trash"></i> حذف
+                        </button>` : ''}
+                </div>
+            </div>
         </div>`;
     }).join('') || '<p class="text-center text-xs text-gray-400 py-6">لا توجد مراسلات مطابقة</p>';
 }
