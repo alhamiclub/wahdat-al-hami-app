@@ -254,7 +254,7 @@
         </div>
     </div>
 
-    <!-- نافذة إضافة مراسلة / مسح ضوئي -->
+    <!-- نافذة إضافة / تعديل مراسلة / مسح ضوئي / رفع دفعة -->
     <div id="archive-modal" class="fixed inset-0 bg-black/60 z-50 hidden flex items-end sm:items-center justify-center p-2">
         <div class="bg-white w-full max-w-md rounded-2xl p-4 space-y-3 max-h-[90vh] overflow-y-auto">
             <div class="flex justify-between items-center border-b pb-2">
@@ -300,15 +300,19 @@
             </div>
 
             <div class="bg-gray-50 p-3 rounded-xl border border-dashed border-gray-300 text-center space-y-2">
-                <p class="text-xs font-bold text-gray-600">إرفاق الوثيقة</p>
-                <div class="flex gap-2 justify-center">
-                    <label class="flex-1 bg-blue-800 text-white py-2 px-3 rounded-lg text-xs font-bold cursor-pointer flex items-center justify-center gap-1">
-                        <i class="fa-solid fa-camera"></i> مسح بالكاميرا
+                <p class="text-xs font-bold text-gray-600">إرفاق الوثيقة (ملف واحد أو عدة ملفات دفعة واحدة)</p>
+                <div class="grid grid-cols-3 gap-1.5 justify-center">
+                    <label class="bg-blue-800 text-white py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-camera"></i> كاميرا
                         <input type="file" id="camera-input" accept="image/*" capture="environment" class="hidden" onchange="processScannedImage(event)">
                     </label>
-                    <label class="flex-1 bg-gray-700 text-white py-2 px-3 rounded-lg text-xs font-bold cursor-pointer flex items-center justify-center gap-1">
-                        <i class="fa-solid fa-file-arrow-up"></i> ملف إلكتروني
+                    <label class="bg-gray-700 text-white py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-file-arrow-up"></i> ملف واحد
                         <input type="file" id="file-input" accept=".pdf,.doc,.docx,.xlsx,image/*" class="hidden" onchange="processElectronicFile(event)">
+                    </label>
+                    <label class="bg-red-600 text-white py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1">
+                        <i class="fa-solid fa-layer-group"></i> دفعة ملفات
+                        <input type="file" id="batch-files-input" accept=".pdf,.doc,.docx,.xlsx,image/*" multiple class="hidden" onchange="processBatchFiles(event)">
                     </label>
                 </div>
                 <div id="scan-preview-container" class="hidden mt-2">
@@ -316,9 +320,10 @@
                     <span class="text-[10px] text-blue-800 font-bold block mt-1">تم تحسين التباين كمسح ضوئي وضغط الحجم ✓</span>
                 </div>
                 <p id="file-name-display" class="text-xs text-gray-600 font-semibold"></p>
+                <div id="batch-files-preview" class="hidden text-right bg-white border rounded-lg p-2 max-h-28 overflow-y-auto space-y-1 text-[11px] text-gray-700"></div>
             </div>
 
-            <button onclick="saveArchiveItem()" class="w-full bg-blue-800 text-white py-2.5 rounded-xl font-bold text-sm shadow">
+            <button type="button" id="save-archive-btn" onclick="saveArchiveItem()" class="w-full bg-blue-800 text-white py-2.5 rounded-xl font-bold text-sm shadow">
                 حفظ في الأرشيف (يعمل أوفلاين)
             </button>
         </div>
