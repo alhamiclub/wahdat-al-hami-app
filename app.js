@@ -6,6 +6,23 @@ const SUPABASE_ANON_KEY = 'sb_publishable_dZpmwGsq0SBZ71aGiPYKuQ_iYY42WKH';
 const PRESIDENT_EMAIL = 'elementsampang22@gmail.com';
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+window.addEventListener('error', (e) => {
+    const errorEl = document.getElementById('login-error');
+    if (errorEl && !document.getElementById('login-screen')?.classList.contains('hidden')) {
+        errorEl.textContent = 'خطأ في تشغيل السكربت: ' + e.message;
+        errorEl.classList.remove('hidden');
+    }
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+    const errorEl = document.getElementById('login-error');
+    if (errorEl && !document.getElementById('login-screen')?.classList.contains('hidden')) {
+        const msg = e.reason?.message || String(e.reason || 'خطأ غير متوقع');
+        errorEl.textContent = msg;
+        errorEl.classList.remove('hidden');
+    }
+});
+
 // ==========================================
 // 2. قاعدة البيانات المحلية في الهاتف (Dexie / IndexedDB)
 // ==========================================
@@ -31,37 +48,99 @@ let selectedFileName = '';
 let selectedSourceType = 'إلكتروني';
 let selectedArchiveYear = 'all';
 let isSyncRunning = false;
+let isLoginSubmitting = false;
 
 // ==========================================
 // 3. إدارة الدخول والصلاحيات (11 عضواً)
 // ==========================================
-async function handleLogin() {
-    const email = document.getElementById('login-email').value.trim();
-    const password = document.getElementById('login-password').value;
+async function handleLogin(ev) {
+    if (ev && typeof ev.preventDefault === 'function') {
+        ev.preventDefault();
+    }
+    if (isLoginSubmitting) return;
+
+    const emailInput = document.getElementById('login-email');
+    const passwordInput = document.getElementById('login-password');
     const errorEl = document.getElementById('login-error');
     const btn = document.getElementById('login-submit-btn');
 
-    btn.textContent = 'جاري التحقق...';
-    errorEl.classList.add('hidden');
+    const email = (emailInput?.value || '').trim();
+    const password = passwordInput?.value || '';
 
-    let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-
-    if (error && email.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
-        const signUpRes = await supabaseClient.auth.signUp({ email, password });
-        if (!signUpRes.error && signUpRes.data?.user) {
-            data = signUpRes.data;
-            error = null;
+    if (!email || !password) {
+        if (errorEl) {
+            errorEl.textContent = 'يرجى إدخال البريد الإلكتروني وكلمة المرور';
+            errorEl.classList.remove('hidden');
         }
-    }
-
-    btn.textContent = 'دخول إلى النظام';
-
-    if (error || !data?.user) {
-        errorEl.textContent = error?.message || 'تعذر تسجيل الدخول، تأكد من الاتصال بالإنترنت وصحة البيانات';
-        errorEl.classList.remove('hidden');
         return;
     }
-    await initializeSession(data.user);
+
+    if (!navigator.onLine) {
+        if (errorEl) {
+            errorEl.textContent = 'لا يوجد اتصال بالإنترنت لتسجيل الدخول لأول مرة';
+            errorEl.classList.remove('hidden');
+        }
+        return;
+    }
+
+    isLoginSubmitting = true;
+    const originalBtnText = btn ? btn.textContent : 'دخول إلى النظام';
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'جاري التحقق...';
+    }
+    if (errorEl) errorEl.classList.add('hidden');
+
+    try {
+        let { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+
+        if (error && email.toLowerCase() === PRESIDENT_EMAIL.toLowerCase()) {
+            const signUpRes = await supabaseClient.auth.signUp({ email, password });
+            if (!signUpRes.error && signUpRes.data?.user) {
+                data = signUpRes.data;
+                error = null;
+            }
+        }
+
+        if (error || !data?.user) {
+            if (errorEl) {
+                errorEl.textContent = error?.message || 'تعذر تسجيل الدخول، تأكد من الاتصال بالإنترنت وصحة البيانات';
+                errorEl.classList.remove('hidden');
+            }
+            return;
+        }
+
+        await initializeSession(data.user);
+    } catch (err) {
+        if (errorEl) {
+            errorEl.textContent = 'تعذر الاتصال بالخادم: ' + (err?.message || 'تحقق من الشبكة');
+            errorEl.classList.remove('hidden');
+        }
+    } finally {
+        isLoginSubmitting = false;
+        if (btn) {
+            btn.disabled = false;
+            btn.textContent = originalBtnText;
+        }
+    }
+}
+
+window.handleLogin = handleLogin;
+
+function bindLoginButtonEvents() {
+    const btn = document.getElementById('login-submit-btn');
+    if (!btn || btn.dataset.boundLogin === 'true') return;
+    btn.dataset.boundLogin = 'true';
+
+    const trigger = (e) => {
+        if (e && e.type === 'touchend') {
+            e.preventDefault();
+        }
+        handleLogin(e);
+    };
+
+    btn.addEventListener('click', trigger);
+    btn.addEventListener('touchend', trigger, { passive: false });
 }
 
 async function handleLogout() {
@@ -1113,6 +1192,9 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
 }
 
 (async function bootApp() {
+    bindLoginButtonEvents();
+    document.addEventListener('DOMContentLoaded', bindLoginButtonEvents);
+
     updateConnectionUI(navigator.onLine);
     await updatePendingBadge();
     await refreshAllViews();
@@ -1124,4 +1206,3 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
         }
     } catch (_) {}
 })();
-
