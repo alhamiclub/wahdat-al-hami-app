@@ -938,6 +938,7 @@ async function syncNow() {
                 const cleanPayload = { ...item.payload, sync_status: 'synced' };
                 delete cleanPayload.local_preview;
                 delete cleanPayload.local_id;
+                delete cleanPayload.file_name;
                 if (fileUrl) cleanPayload.file_url = fileUrl;
 
                 const { data: insertedRows, error } = await supabaseClient
